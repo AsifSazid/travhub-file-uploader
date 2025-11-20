@@ -1,14 +1,14 @@
 <?php
 // index.php
 // Clean, fully commented file manager (upload, delete, list) + improved drag/drop JS.
-//
+
 // SECURITY NOTE:
 // - This example is designed for demonstration and local/small-team usage.
 // - Validate and sanitize file contents, enforce auth, and avoid publicly writing
-//   files in production without proper checks.
+// files in production without proper checks.
 // - If files are served from a different origin/port, make sure the file-serving
-//   endpoint includes a CORS header like: Access-Control-Allow-Origin: *
-//   (see comments below).
+// endpoint includes a CORS header like: Access-Control-Allow-Origin: *
+// (see comments below).
 
 // ---------------------------
 // Configuration & bootstrapping
@@ -21,9 +21,9 @@ header('Content-Type: text/html; charset=utf-8');
 // helps for simple single-host setups and XHR/Fetch from same origin.
 header('Access-Control-Allow-Origin: *');
 
-$uploadDirectory = 'uploads/';         // Directory to store uploaded files
-$fileList = [];                        // Will hold file metadata for JS
-$maxUploadBytes = 5 * 1024 * 1024;    // 5 MB (change if you need larger files)
+$uploadDirectory = 'uploads/'; // Directory to store uploaded files
+$fileList = []; // Will hold file metadata for JS
+$maxUploadBytes = 5 * 1024 * 1024; // 5 MB (change if you need larger files)
 
 // Ensure upload directory exists (create with safe permissions)
 if (!is_dir($uploadDirectory)) {
@@ -37,19 +37,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
     // Read raw body (application/x-www-form-urlencoded expected)
     parse_str(file_get_contents("php://input"), $deleteRequestData);
     $requestedFile = $deleteRequestData['fileName'] ?? '';
-
     header('Content-Type: application/json');
-
+    
     // Sanitize filename (prevent directory traversal)
     $safeFileName = basename($requestedFile);
     $targetPath = $uploadDirectory . $safeFileName;
-
+    
     if ($safeFileName === '' || !is_file($targetPath)) {
         http_response_code(404);
         echo json_encode(['success' => false, 'message' => 'File not found or invalid request.']);
         exit;
     }
-
+    
     if (unlink($targetPath)) {
         echo json_encode(['success' => true, 'message' => 'File deleted successfully.']);
     } else {
@@ -65,11 +64,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Return JSON by default for upload API
     header('Content-Type: application/json');
-
     $incomingFiles = $_FILES['uploadedFiles'] ?? null;
     $uploadedFilesResponse = [];
     $hadUploadError = false;
-
+    
     // The HTML input uses uploadedFiles[] for multiple files
     if ($incomingFiles && is_array($incomingFiles) && isset($incomingFiles['name'])) {
         $count = count($incomingFiles['name']);
@@ -79,19 +77,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $tmpPath = $incomingFiles['tmp_name'][$i];
             $size = (int)$incomingFiles['size'][$i];
             $error = (int)$incomingFiles['error'][$i];
-
+            
             // Basic validations
             if ($error !== UPLOAD_ERR_OK) {
                 $hadUploadError = true;
                 continue;
             }
-
+            
             if ($size > $maxUploadBytes) {
                 http_response_code(400);
                 echo json_encode(['success' => false, 'error' => "File exceeds maximum size ({$safeName})"]);
                 exit;
             }
-
+            
             // Ensure unique filename if collision — append timestamp
             $targetPath = $uploadDirectory . $safeName;
             if (file_exists($targetPath)) {
@@ -100,7 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $targetPath = $uploadDirectory . $uniqueName;
                 $safeName = $uniqueName;
             }
-
+            
             if (move_uploaded_file($tmpPath, $targetPath)) {
                 $uploadedFilesResponse[] = [
                     'name' => $safeName,
@@ -113,13 +111,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     }
-
+    
     if ($hadUploadError && empty($uploadedFilesResponse)) {
         http_response_code(500);
         echo json_encode(['success' => false, 'error' => 'Server error: files not saved.']);
         exit;
     }
-
+    
     echo json_encode(['success' => true, 'files' => $uploadedFilesResponse]);
     exit;
 }
@@ -142,55 +140,52 @@ if (is_dir($uploadDirectory)) {
             ];
         }
     }
-
+    
     // Sort by modification time, newest first
     usort($detailed, function ($a, $b) {
         return $b['mtime'] - $a['mtime'];
     });
-
     $fileList = $detailed;
 }
 
 // Prepare JSON for inline JS consumption
 $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
-
 ?>
 <!doctype html>
 <html lang="en">
-
 <head>
     <meta charset="utf-8" />
-    <title>Professional File Manager</title>
+    <title>TravHub File Manager</title>
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        /* -------------------------------------
-       Global Theme Variables 
-    -------------------------------------- */
+        /* ------------------------------------- Global Theme Variables -------------------------------------- */
         :root {
-            --primary-color: #2563eb;
-            --primary-hover: #1e4fd3;
-
-            --success-color: #10b981;
-            --danger-color: #ef4444;
-
+            --primary-color: #4361ee;
+            --primary-hover: #3a56d4;
+            --success-color: #06d6a0;
+            --danger-color: #ef476f;
+            --warning-color: #ffd166;
+            --info-color: #118ab2;
             --border-color: #e2e8f0;
             --light-background: #f8fafc;
-
+            --card-background: #ffffff;
             --text-dark: #1e293b;
             --text-muted: #64748b;
-
-            --radius-lg: 12px;
-            --radius-md: 10px;
-            --radius-sm: 6px;
-
-            --shadow-soft: 0 1px 3px rgba(0, 0, 0, .06);
-            --shadow-button: 0 2px 6px rgba(0, 0, 0, 0.15);
-            --shadow-button-hover: 0 4px 10px rgba(0, 0, 0, 0.18);
+            --text-light: #94a3b8;
+            --radius-lg: 16px;
+            --radius-md: 12px;
+            --radius-sm: 8px;
+            --shadow-soft: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
+            --shadow-medium: 0 10px 15px -3px rgba(0, 0, 0, 0.07), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --shadow-button: 0 2px 6px rgba(0, 0, 0, 0.12);
+            --shadow-button-hover: 0 8px 15px rgba(0, 0, 0, 0.15);
+            --transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
-        /* -------------------------------------
-       Reset
-    -------------------------------------- */
+        /* ------------------------------------- Reset -------------------------------------- */
         * {
             margin: 0;
             padding: 0;
@@ -198,9 +193,11 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
         }
 
         body {
-            font-family: Inter, system-ui, -apple-system;
-            background: #f1f5f9;
+            font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
             color: var(--text-dark);
+            line-height: 1.6;
+            min-height: 100vh;
             padding: 20px;
         }
 
@@ -209,74 +206,121 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
             margin: 0 auto;
         }
 
-        /* -------------------------------------
-       Cards & Header
-    -------------------------------------- */
-        .header,
-        .card {
-            background: #fff;
+        /* ------------------------------------- Cards & Header -------------------------------------- */
+        .header {
+            background: var(--card-background);
             border-radius: var(--radius-lg);
-            border: 1px solid var(--border-color);
+            padding: 32px;
+            box-shadow: var(--shadow-medium);
+            margin-bottom: 24px;
+            text-align: center;
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(10px);
+        }
+
+        .header h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            margin-bottom: 8px;
+            background: linear-gradient(135deg, var(--primary-color), var(--info-color));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .header p {
+            color: var(--text-muted);
+            font-size: 1.1rem;
+            font-weight: 400;
+        }
+
+        .card {
+            background: var(--card-background);
+            border-radius: var(--radius-lg);
+            border: 1px solid rgba(255, 255, 255, 0.8);
             padding: 24px;
             box-shadow: var(--shadow-soft);
             margin-bottom: 24px;
+            backdrop-filter: blur(10px);
         }
 
-        .header {
-            padding: 30px;
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border-color);
         }
 
-        /* -------------------------------------
-       Buttons (Modern + Calming)
-    -------------------------------------- */
-        button {
+        .card-title {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: var(--text-dark);
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        /* ------------------------------------- Buttons (Modern + Calming) -------------------------------------- */
+        .btn {
             background: var(--primary-color);
             color: #fff;
-            padding: 10px 18px;
+            padding: 12px 24px;
             border: none;
             border-radius: var(--radius-md);
             font-size: 15px;
             font-weight: 500;
             cursor: pointer;
-
-            transition:
-                background 0.2s ease,
-                transform 0.15s ease,
-                box-shadow 0.2s ease;
-
+            transition: var(--transition);
             box-shadow: var(--shadow-button);
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
         }
 
-        button:hover {
+        .btn:hover {
             background: var(--primary-hover);
             transform: translateY(-2px);
             box-shadow: var(--shadow-button-hover);
         }
 
-        button:active {
+        .btn:active {
             transform: scale(0.98);
-            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
         }
 
-        /* Success Button */
-        .button-success {
+        .btn-success {
             background: var(--success-color);
         }
 
-        .button-success:hover {
-            background: #0da973;
+        .btn-success:hover {
+            background: #05c290;
         }
 
-        /* -------------------------------------
-       Upload Zone
-    -------------------------------------- */
+        .btn-outline {
+            background: transparent;
+            color: var(--primary-color);
+            border: 1px solid var(--primary-color);
+        }
+
+        .btn-outline:hover {
+            background: rgba(67, 97, 238, 0.05);
+        }
+
+        .btn-sm {
+            padding: 8px 16px;
+            font-size: 14px;
+        }
+
+        /* ------------------------------------- Upload Zone -------------------------------------- */
         .upload-drop-zone {
             border: 2px dashed #cbd5e1;
             background: #fafafa;
             border-radius: var(--radius-md);
             padding: 40px 20px;
             text-align: center;
-            transition: all .3s ease;
+            transition: var(--transition);
+            position: relative;
         }
 
         .upload-drop-zone.highlight {
@@ -289,23 +333,38 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
             background: #f0fdf4;
         }
 
-        /* -------------------------------------
-       File List
-    -------------------------------------- */
+        .upload-drop-zone-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+            color: var(--text-light);
+        }
+
+        .upload-drop-zone.highlight .upload-drop-zone-icon {
+            color: var(--primary-color);
+        }
+
+        /* ------------------------------------- File List -------------------------------------- */
         .file-grid {
             display: grid;
-            gap: 12px;
+            gap: 16px;
         }
 
         .file-item {
             display: flex;
             align-items: center;
             background: #fff;
-            padding: 14px;
+            padding: 16px;
             border: 1px solid var(--border-color);
             border-radius: var(--radius-md);
             cursor: grab;
-            transition: all .2s ease;
+            transition: var(--transition);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+        }
+
+        .file-item:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+            border-color: var(--primary-color);
         }
 
         .file-item.dragging {
@@ -315,15 +374,17 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
         }
 
         .file-icon {
-            width: 48px;
-            height: 48px;
-            background: #f8fafc;
+            width: 52px;
+            height: 52px;
+            background: linear-gradient(135deg, #f0f4ff, #e6eeff);
             border: 1px solid var(--border-color);
             border-radius: var(--radius-sm);
             display: flex;
             align-items: center;
             justify-content: center;
-            margin-right: 12px;
+            margin-right: 16px;
+            font-size: 20px;
+            flex-shrink: 0;
         }
 
         .file-info {
@@ -337,13 +398,14 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+            margin-bottom: 4px;
         }
 
         .file-meta {
-            font-size: 12px;
+            font-size: 13px;
             color: var(--text-muted);
             display: flex;
-            gap: 12px;
+            gap: 16px;
         }
 
         .file-actions {
@@ -352,33 +414,50 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
         }
 
         .action-button {
-            padding: 6px 10px;
+            padding: 8px 12px;
             border-radius: var(--radius-sm);
             background: #fff;
             border: 1px solid var(--border-color);
             cursor: pointer;
             font-size: 13px;
-
-            transition: background .2s ease;
+            transition: var(--transition);
+            display: flex;
+            align-items: center;
+            gap: 6px;
         }
 
         .action-button:hover {
             background: #f1f5f9;
+            transform: translateY(-1px);
         }
 
-        /* -------------------------------------
-       Status Messages
-    -------------------------------------- */
-        .status-info,
-        .status-success,
-        .status-error {
-            padding: 12px;
+        .action-button.view {
+            color: var(--info-color);
+            border-color: rgba(17, 138, 178, 0.2);
+        }
+
+        .action-button.download {
+            color: var(--success-color);
+            border-color: rgba(6, 214, 160, 0.2);
+        }
+
+        .action-button.delete {
+            color: var(--danger-color);
+            border-color: rgba(239, 71, 111, 0.2);
+        }
+
+        /* ------------------------------------- Status Messages -------------------------------------- */
+        .status-info, .status-success, .status-error {
+            padding: 12px 16px;
             border-radius: var(--radius-sm);
-            margin-top: 8px;
+            margin-top: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
         }
 
         .status-info {
-            color: var(--primary-color);
+            color: var(--info-color);
             background: #f0f9ff;
             border: 1px solid #bae6fd;
         }
@@ -395,62 +474,128 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
             border: 1px solid #fecaca;
         }
 
-        /* -------------------------------------
-       Responsive Layout
-    -------------------------------------- */
+        /* ------------------------------------- Badges -------------------------------------- */
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .badge-primary {
+            background: rgba(67, 97, 238, 0.1);
+            color: var(--primary-color);
+        }
+
+        .badge-success {
+            background: rgba(6, 214, 160, 0.1);
+            color: var(--success-color);
+        }
+
+        .badge-new {
+            background: rgba(239, 71, 111, 0.1);
+            color: var(--danger-color);
+            font-size: 11px;
+            padding: 4px 8px;
+        }
+
+        /* ------------------------------------- Responsive Layout -------------------------------------- */
         @media (max-width: 768px) {
             .file-item {
                 flex-direction: column;
                 align-items: flex-start;
             }
-
+            
+            .file-icon {
+                margin-bottom: 12px;
+                margin-right: 0;
+            }
+            
             .file-actions {
                 width: 100%;
                 justify-content: flex-end;
+                margin-top: 12px;
+            }
+            
+            .card-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 16px;
+            }
+            
+            .header h1 {
+                font-size: 2rem;
             }
         }
+
+        /* ------------------------------------- Utility Classes -------------------------------------- */
+        .hidden {
+            display: none;
+        }
+
+        .text-center {
+            text-align: center;
+        }
+
+        .mt-4 {
+            margin-top: 16px;
+        }
+
+        .mb-4 {
+            margin-bottom: 16px;
+        }
     </style>
-
 </head>
-
 <body>
     <div class="container">
         <div class="header">
-            <h1>📁 File Manager</h1>
-            <p>Upload, manage, and organize your files</p>
+            <h1>📁 TravHub File Manager</h1>
+            <p>Upload, manage, and organize your files with ease</p>
         </div>
-
+        
         <div class="card">
-            <button id="btnToggleUpload" class="button">➕ Add Files</button>
-            <div id="uploadSection" class="hidden" style="margin-top:16px; display:none">
-                <h3>Upload Files</h3>
+            <div class="card-header">
+                <h2 class="card-title">
+                    <span>📤 Upload Files</span>
+                </h2>
+                <button id="btnToggleUpload" class="btn">
+                    <span>➕ Add Files</span>
+                </button>
+            </div>
+            
+            <div id="uploadSection" class="hidden" style="display:none">
                 <div id="dropZone" class="upload-drop-zone" style="margin-top:12px">
+                    <div class="upload-drop-zone-icon">📁</div>
                     <p><span id="triggerFileBrowse" style="color:var(--primary-color);font-weight:600;cursor:pointer">Drag and drop files here or click to browse</span></p>
                     <input type="file" id="inputFiles" multiple style="display:none" />
-                    <div id="uploadStatus" class="status-info">No files selected</div>
-                    <div style="margin-top:12px">
-                        <button id="btnUpload" class="button button-success" disabled>📤 Upload Files</button>
+                    <div id="uploadStatus" class="status-info">
+                        <span>📝 No files selected</span>
+                    </div>
+                    <div style="margin-top:16px">
+                        <button id="btnUpload" class="btn btn-success" disabled>
+                            <span>📤 Upload Files</span>
+                        </button>
                     </div>
                 </div>
             </div>
         </div>
-
+        
         <div class="card">
-            <h2 style="display:flex;align-items:center;gap:12px">📋 File List <span id="fileCount" style="background:#f8fafc;padding:6px 10px;border-radius:12px;color:#64748b;margin-left:auto">0 files</span></h2>
-            <div id="fileGrid" class="file-grid" style="margin-top:12px"></div>
+            <div class="card-header">
+                <h2 class="card-title">
+                    <span>📋 File List</span>
+                </h2>
+                <div id="fileCount" class="badge badge-primary">0 files</div>
+            </div>
+            
+            <div id="fileGrid" class="file-grid"></div>
         </div>
     </div>
 
     <script>
-        /* ============================
-   Client-side file manager code
-   ============================
-   - Clear variable names
-   - Detailed comments
-   - External drag: attempts to attach real File objects to dataTransfer
-   - Internal drag: marks drags as internal and converts server file to File object on drop
-*/
-
+        /* ============================ Client-side file manager code ============================ */
         // Data injected from PHP
         const INITIAL_FILES = <?php echo $jsonFileList ?? '[]'; ?>;
         const UPLOAD_DIR = '<?php echo addslashes($uploadDirectory); ?>';
@@ -495,7 +640,11 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
 
         // Show status message
         function showUploadStatus(message, type = 'info') {
-            uploadStatus.textContent = message;
+            let icon = '📝';
+            if (type === 'success') icon = '✅';
+            if (type === 'error') icon = '❌';
+            
+            uploadStatus.innerHTML = `<span>${icon} ${message}</span>`;
             uploadStatus.className = (type === 'info' ? 'status-info' : (type === 'success' ? 'status-success' : 'status-error'));
         }
 
@@ -518,11 +667,10 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
         // Delete file (calls PHP DELETE)
         function deleteFile(fileName, listItemElement) {
             if (!confirm(`Are you sure you want to delete "${fileName}"?`)) return;
-
+            
             const xhr = new XMLHttpRequest();
             xhr.open('DELETE', window.location.href, true);
             xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-
             xhr.onload = function() {
                 if (xhr.status === 200) {
                     listItemElement.remove();
@@ -536,46 +684,41 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                     alert('Error deleting file: ' + err);
                 }
             };
-
             xhr.onerror = function() {
                 alert('Network error while deleting file.');
             };
-
             xhr.send(`fileName=${encodeURIComponent(fileName)}`);
         }
 
-        /* ---------------------------
-           FILE ICON helper (small)
-           --------------------------- */
+        /* --------------------------- FILE ICON helper (small) --------------------------- */
         function buildFileIconHTML(mimeType, fileName, fileUrl) {
             if (mimeType && mimeType.startsWith('image/')) {
-                return `<img src="${fileUrl}" alt="${fileName}" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'">` +
+                return `<img src="${fileUrl}" alt="${fileName}" style="width:100%;height:100%;object-fit:cover;border-radius:var(--radius-sm)" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'">` +
                     `<div class="file-icon-placeholder" style="display:none">🖼️</div>`;
             }
+            
             const map = {
                 pdf: '📄',
-                word: '📝',
+                doc: '📝',
+                docx: '📝',
                 zip: '📦',
-                excel: '📊',
-                txt: '📄'
+                rar: '📦',
+                xls: '📊',
+                xlsx: '📊',
+                txt: '📄',
+                csv: '📊'
             };
+            
             for (const key in map) {
                 if ((mimeType && mimeType.includes(key)) || fileName.toLowerCase().endsWith('.' + key)) {
                     return `<div>${map[key]}</div>`;
                 }
             }
+            
             return `<div>📁</div>`;
         }
 
-        /* ============================
-           PREFETCH & attach File to DataTransfer
-           ============================
-           Approach:
-           - When user mouses down on a file-item, start fetching its blob (prefetch).
-           - On dragstart, synchronously attach File object to dataTransfer if available.
-           - Fallbacks: set DownloadURL and text/uri-list.
-        */
-
+        /* ============================ PREFETCH & attach File to DataTransfer ============================ */
         // Prefetch a file blob and cache it
         async function fetchAndCacheBlob(fileUrl, fileName) {
             try {
@@ -584,10 +727,8 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                 if (cached && (Date.now() - cached.fetchedAt) < (5 * 60 * 1000)) { // 5 minutes
                     return cached;
                 }
-
-                const resp = await fetch(fileUrl, {
-                    credentials: 'same-origin'
-                });
+                
+                const resp = await fetch(fileUrl, { credentials: 'same-origin' });
                 if (!resp.ok) throw new Error('Fetch failed: ' + resp.status);
                 const blob = await resp.blob();
                 const entry = {
@@ -610,7 +751,7 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                     type: mimeType || 'application/octet-stream',
                     lastModified: Date.now()
                 });
-
+                
                 // Preferred (modern): dataTransfer.items.add(file)
                 if (dataTransfer.items && typeof dataTransfer.items.add === 'function') {
                     try {
@@ -620,21 +761,18 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                         console.warn('dataTransfer.items.add failed:', err);
                     }
                 }
-
+                
                 // Fallback: set DownloadURL and text/uri-list; some apps accept these
                 try {
                     dataTransfer.setData('DownloadURL', `${mimeType || 'application/octet-stream'}:${fileName}:${fileUrl}`);
-                } catch (e) {
-                    /* ignore */
-                }
+                } catch (e) { /* ignore */ }
+                
                 try {
                     const blobUrl = URL.createObjectURL(blob);
                     dataTransfer.setData('text/uri-list', blobUrl);
                     dataTransfer.setData('text/plain', blobUrl);
-                } catch (e) {
-                    /* ignore */
-                }
-
+                } catch (e) { /* ignore */ }
+                
                 return false;
             } catch (err) {
                 console.error('tryAttachFileToDataTransfer error', err);
@@ -642,9 +780,7 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
             }
         }
 
-        /* ============================
-           Rendering file list & wiring drag events
-           ============================ */
+        /* ============================ Rendering file list & wiring drag events ============================ */
         function renderFileList(filesArray, markAsNew = false) {
             filesArray.forEach(file => {
                 const fileUrl = UPLOAD_DIR + file.name;
@@ -654,56 +790,58 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                 item.setAttribute('data-file-url', fileUrl);
                 item.setAttribute('data-file-name', file.name);
                 item.setAttribute('data-file-type', file.type || 'application/octet-stream');
-
+                
                 item.innerHTML = `
-            <div class="file-icon">${buildFileIconHTML(file.type || '', file.name, fileUrl)}</div>
-            <div class="file-info">
-                <div class="file-name">${file.name}${markAsNew ? ' <span style="color:#fff;background:'+getComputedStyle(document.documentElement).getPropertyValue('--success-color')+';padding:2px 8px;border-radius:10px;margin-left:8px;font-size:11px">NEW</span>' : ''}</div>
-                <div class="file-meta">
-                    <span>Size: ${humanFileSize(file.size)}</span>
-                    <span>Modified: ${formatTimestamp(file.mtime)}</span>
-                    <span>Type: ${file.type || '—'}</span>
-                </div>
-            </div>
-            <div class="file-actions">
-                <button class="action-button view-btn">👁️ View</button>
-                <button class="action-button download-btn">📥 Download</button>
-                <button class="action-button delete-btn" style="color:var(--danger-color)">🗑️ Delete</button>
-            </div>
-        `;
-
+                    <div class="file-icon">${buildFileIconHTML(file.type || '', file.name, fileUrl)}</div>
+                    <div class="file-info">
+                        <div class="file-name">${file.name}${markAsNew ? ' <span class="badge badge-new">NEW</span>' : ''}</div>
+                        <div class="file-meta">
+                            <span>Size: ${humanFileSize(file.size)}</span>
+                            <span>Modified: ${formatTimestamp(file.mtime)}</span>
+                            <span>Type: ${file.type || '—'}</span>
+                        </div>
+                    </div>
+                    <div class="file-actions">
+                        <button class="action-button view">
+                            <span>👁️ View</span>
+                        </button>
+                        <button class="action-button download">
+                            <span>📥 Download</span>
+                        </button>
+                        <button class="action-button delete">
+                            <span>🗑️ Delete</span>
+                        </button>
+                    </div>
+                `;
+                
                 // Buttons
-                item.querySelector('.view-btn').addEventListener('click', () => openFile(fileUrl));
-                item.querySelector('.download-btn').addEventListener('click', () => downloadFile(fileUrl, file.name));
-                item.querySelector('.delete-btn').addEventListener('click', (e) => deleteFile(file.name, item));
-
+                item.querySelector('.view').addEventListener('click', () => openFile(fileUrl));
+                item.querySelector('.download').addEventListener('click', () => downloadFile(fileUrl, file.name));
+                item.querySelector('.delete').addEventListener('click', (e) => deleteFile(file.name, item));
+                
                 // --- Drag & Drop wiring for both external and internal usage ---
-
                 // Prefetch on mousedown/touchstart so the blob is ready on dragstart
                 item.addEventListener('mousedown', () => {
                     fetchAndCacheBlob(fileUrl, file.name).catch(() => {});
-                }, {
-                    passive: true
-                });
+                }, { passive: true });
+                
                 item.addEventListener('touchstart', () => {
                     fetchAndCacheBlob(fileUrl, file.name).catch(() => {});
-                }, {
-                    passive: true
-                });
-
+                }, { passive: true });
+                
                 // dragstart: set both URL data and attempt to attach real File
                 item.addEventListener('dragstart', async (ev) => {
                     ev.stopPropagation();
                     const dt = ev.dataTransfer;
                     const fileName = item.getAttribute('data-file-name');
                     const fileType = item.getAttribute('data-file-type') || 'application/octet-stream';
-
+                    
                     // Provide basic fallback data (URL) so that environments that can't accept File can at least get a link
                     dt.setData('text/uri-list', fileUrl);
                     dt.setData('text/plain', fileUrl);
                     dt.setData('DownloadURL', `${fileType}:${fileName}:${fileUrl}`);
                     dt.effectAllowed = 'copyMove';
-
+                    
                     // Add an internal mark for internal drop recognition
                     dt.setData('application/x-internal-file', JSON.stringify({
                         fileName,
@@ -711,16 +849,16 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                         fileType,
                         internalTransfer: true
                     }));
-
+                    
                     // Visual feedback
                     item.classList.add('dragging');
-
+                    
                     // Try to attach real File object from cache (or fetch if missing)
                     let cached = blobCache.get(fileUrl);
                     if (!cached) {
                         cached = await fetchAndCacheBlob(fileUrl, fileName);
                     }
-
+                    
                     if (cached && cached.blob) {
                         tryAttachFileToDataTransfer(dt, fileName, cached.blob, cached.mimeType, fileUrl);
                         console.debug('Attempted to attach File object for', fileName);
@@ -728,24 +866,18 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                         console.debug('No blob available to attach for', fileName);
                     }
                 });
-
+                
                 item.addEventListener('dragend', () => {
                     item.classList.remove('dragging');
                 });
-
+                
                 fileGrid.appendChild(item);
             });
-
+            
             refreshFileCount();
         }
 
-        /* ============================
-           Internal drop zone handling
-           ============================
-           Accepts:
-           - Desktop FileList drag (dataTransfer.files)
-           - Internal drag (application/x-internal-file): converts server file to File object
-        */
+        /* ============================ Internal drop zone handling ============================ */
         function initializeDropZone() {
             // Prevent default behaviour on these events for proper drop handling
             ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(name => {
@@ -754,7 +886,7 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                     e.stopPropagation();
                 }, false);
             });
-
+            
             dropZone.addEventListener('dragover', (ev) => {
                 const types = Array.from(ev.dataTransfer.types || []);
                 const isInternal = types.includes('application/x-internal-file');
@@ -762,29 +894,27 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                 dropZone.classList.toggle('highlight', !isInternal);
                 ev.dataTransfer.dropEffect = 'copy';
             });
-
+            
             dropZone.addEventListener('dragleave', (ev) => {
                 dropZone.classList.remove('highlight', 'highlight-internal');
             });
-
+            
             dropZone.addEventListener('drop', async (ev) => {
                 dropZone.classList.remove('highlight', 'highlight-internal');
+                
                 // Internal drop first
                 const internalPayload = ev.dataTransfer.getData('application/x-internal-file');
                 if (internalPayload) {
                     try {
                         const info = JSON.parse(internalPayload);
-                        const {
-                            fileUrl,
-                            fileName
-                        } = info;
-
+                        const { fileUrl, fileName } = info;
+                        
                         // Use cached blob if present, else fetch now
                         let cached = blobCache.get(fileUrl);
                         if (!cached) {
                             cached = await fetchAndCacheBlob(fileUrl, fileName);
                         }
-
+                        
                         if (cached && cached.blob) {
                             const fileObj = new File([cached.blob], fileName, {
                                 type: cached.mimeType || 'application/octet-stream',
@@ -800,14 +930,14 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                         console.error('Internal drop parse error', err);
                     }
                 }
-
+                
                 // If user dropped files from desktop
                 const droppedFiles = ev.dataTransfer.files;
                 if (droppedFiles && droppedFiles.length > 0) {
                     enqueueFilesForUpload(Array.from(droppedFiles));
                     return;
                 }
-
+                
                 // Fallback: try to use text/uri-list or text/plain
                 const uri = ev.dataTransfer.getData('text/uri-list') || ev.dataTransfer.getData('text/plain');
                 if (uri && uri.startsWith('http')) {
@@ -826,18 +956,16 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                         console.warn('Could not fetch URI dropped', err);
                     }
                 }
-
+                
                 showUploadStatus('Drop not recognized', 'error');
             });
         }
 
-        /* ============================
-           Upload queue helpers
-           ============================ */
+        /* ============================ Upload queue helpers ============================ */
         function enqueueFilesForUpload(filesArray) {
             const validFiles = [];
             const tooLarge = [];
-
+            
             for (const f of filesArray) {
                 if (f.size > MAX_UPLOAD_SIZE_BYTES) {
                     tooLarge.push(`${f.name} (${humanFileSize(f.size)})`);
@@ -845,43 +973,42 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                     validFiles.push(f);
                 }
             }
-
+            
             if (tooLarge.length > 0 && validFiles.length === 0) {
                 showUploadStatus('Files too large: ' + tooLarge.join(', '), 'error');
                 return;
             }
-
+            
             if (tooLarge.length > 0) {
                 showUploadStatus('Some files too large: ' + tooLarge.join(', '), 'error');
             }
-
+            
             uploadQueue = uploadQueue.concat(validFiles);
             const totalSize = uploadQueue.reduce((s, f) => s + f.size, 0);
             showUploadStatus(`Ready to upload: ${uploadQueue.length} files (${humanFileSize(totalSize)})`, 'success');
             btnUploadNow.disabled = uploadQueue.length === 0;
         }
 
-        /* ============================
-           Perform upload to server
-           ============================ */
+        /* ============================ Perform upload to server ============================ */
         function performUpload() {
             if (uploadQueue.length === 0) return;
+            
             showUploadStatus('Uploading...', 'info');
             btnUploadNow.disabled = true;
-
+            
             const fd = new FormData();
             uploadQueue.forEach(f => fd.append('uploadedFiles[]', f));
-
+            
             const xhr = new XMLHttpRequest();
             xhr.open('POST', window.location.href, true);
-
+            
             xhr.upload.onprogress = (ev) => {
                 if (ev.lengthComputable) {
                     const pct = (ev.loaded / ev.total) * 100;
                     showUploadStatus(`Uploading... ${pct.toFixed(1)}%`, 'info');
                 }
             };
-
+            
             xhr.onload = function() {
                 btnUploadNow.disabled = false;
                 try {
@@ -904,21 +1031,20 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                     setTimeout(() => window.location.reload(), 1000);
                 }
             };
-
+            
             xhr.onerror = function() {
                 btnUploadNow.disabled = false;
                 showUploadStatus('Network error during upload', 'error');
             };
-
+            
             xhr.send(fd);
         }
 
-        /* ============================
-           Small helpers for UI wiring
-           ============================ */
+        /* ============================ Small helpers for UI wiring ============================ */
         btnToggleUpload.addEventListener('click', () => {
             const shown = uploadSection.style.display !== 'none';
             uploadSection.style.display = shown ? 'none' : 'block';
+            
             if (!shown) {
                 // Reset queue when opening
                 uploadQueue = [];
@@ -926,13 +1052,14 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                 btnUploadNow.disabled = true;
             }
         });
-
+        
         triggerFileBrowse.addEventListener('click', () => fileInput.click());
+        
         fileInput.addEventListener('change', (ev) => {
             const files = Array.from(ev.target.files || []);
             enqueueFilesForUpload(files);
         });
-
+        
         // Prevent page default drag-and-drop behaviour (for file drops outside drop zone)
         ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
             window.addEventListener(evt, (e) => {
@@ -943,17 +1070,16 @@ $jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_Q
                 }
             }, false);
         });
-
+        
         // Wire upload button
         btnUploadNow.addEventListener('click', performUpload);
-
+        
         // Initialize file list & drop zone
         if (Array.isArray(INITIAL_FILES) && INITIAL_FILES.length > 0) {
             renderFileList(INITIAL_FILES, false);
         }
-
+        
         initializeDropZone();
     </script>
 </body>
-
 </html>
