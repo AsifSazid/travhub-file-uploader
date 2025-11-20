@@ -1,146 +1,196 @@
 <?php
 // index.php
+// Clean, fully commented file manager (upload, delete, list) + improved drag/drop JS.
+//
+// SECURITY NOTE:
+// - This example is designed for demonstration and local/small-team usage.
+// - Validate and sanitize file contents, enforce auth, and avoid publicly writing
+//   files in production without proper checks.
+// - If files are served from a different origin/port, make sure the file-serving
+//   endpoint includes a CORS header like: Access-Control-Allow-Origin: *
+//   (see comments below).
 
-// ==========================================
-// PHP UPLOAD, DELETE & FILE LISTING LOGIC
-// ==========================================
+// ---------------------------
+// Configuration & bootstrapping
+// ---------------------------
+header('Content-Type: text/html; charset=utf-8');
 
-$uploadDirectory = 'uploads/';
-$currentFilesList = [];
-$apiResponse = [];
+// Optional: Allow same-origin fetches to fetch blobs during drag operations.
+// If files in `uploads/` are served from a different origin (including different port),
+// you must add Access-Control-Allow-Origin header to those responses. Adding here
+// helps for simple single-host setups and XHR/Fetch from same origin.
+header('Access-Control-Allow-Origin: *');
 
-// Create upload directory if it doesn't exist
+$uploadDirectory = 'uploads/';         // Directory to store uploaded files
+$fileList = [];                        // Will hold file metadata for JS
+$maxUploadBytes = 5 * 1024 * 1024;    // 5 MB (change if you need larger files)
+
+// Ensure upload directory exists (create with safe permissions)
 if (!is_dir($uploadDirectory)) {
-    mkdir($uploadDirectory, 0777, true);
+    mkdir($uploadDirectory, 0755, true);
 }
 
-// ==========================================
-// DELETE FILE HANDLER (DELETE Request)
-// ==========================================
+// ---------------------------
+// DELETE handler (HTTP DELETE)
+// ---------------------------
 if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
+    // Read raw body (application/x-www-form-urlencoded expected)
     parse_str(file_get_contents("php://input"), $deleteRequestData);
-    $fileNameToDelete = $deleteRequestData['fileName'] ?? '';
-    $filePathToDelete = $uploadDirectory . basename($fileNameToDelete);
+    $requestedFile = $deleteRequestData['fileName'] ?? '';
 
     header('Content-Type: application/json');
 
-    if (!empty($fileNameToDelete) && is_file($filePathToDelete)) {
-        if (unlink($filePathToDelete)) {
-            echo json_encode(['success' => true, 'message' => 'File deleted successfully.']);
-        } else {
-            http_response_code(500);
-            echo json_encode(['success' => false, 'message' => 'Failed to delete file.']);
-        }
-    } else {
+    // Sanitize filename (prevent directory traversal)
+    $safeFileName = basename($requestedFile);
+    $targetPath = $uploadDirectory . $safeFileName;
+
+    if ($safeFileName === '' || !is_file($targetPath)) {
         http_response_code(404);
         echo json_encode(['success' => false, 'message' => 'File not found or invalid request.']);
-    }
-    exit;
-}
-
-// ==========================================
-// FILE UPLOAD HANDLER (POST Request)
-// ==========================================
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    header('Content-Type: application/json');
-
-    $uploadedFiles = $_FILES['uploadedFiles'] ?? null;
-    $successfullyUploadedFiles = [];
-    $uploadErrorOccurred = false;
-    $maximumFileSize = 500 * 1024 * 1024; // 5MB
-
-    if ($uploadedFiles !== null && is_array($uploadedFiles) && isset($uploadedFiles['name'])) {
-        for ($fileIndex = 0; $fileIndex < count($uploadedFiles['name']); $fileIndex++) {
-            $currentFileName = basename($uploadedFiles['name'][$fileIndex]);
-            $targetFilePath = $uploadDirectory . $currentFileName;
-            $currentFileSize = $uploadedFiles['size'][$fileIndex];
-            $temporaryFileName = $uploadedFiles['tmp_name'][$fileIndex];
-            $currentFileError = $uploadedFiles['error'][$fileIndex];
-
-            if ($currentFileError === UPLOAD_ERR_OK && $currentFileSize <= $maximumFileSize) {
-                if (move_uploaded_file($temporaryFileName, $targetFilePath)) {
-                    $successfullyUploadedFiles[] = [
-                        'name' => $currentFileName,
-                        'mtime' => filemtime($targetFilePath),
-                        'size' => $currentFileSize,
-                        'type' => mime_content_type($targetFilePath)
-                    ];
-                } else {
-                    $uploadErrorOccurred = true;
-                }
-            } else if ($currentFileSize > $maximumFileSize) {
-                http_response_code(400);
-                echo json_encode(['success' => false, 'error' => 'File size exceeds 5MB limit: ' . $currentFileName]);
-                exit;
-            } else {
-                $uploadErrorOccurred = true;
-            }
-        }
-    }
-
-    if ($uploadErrorOccurred && empty($successfullyUploadedFiles)) {
-        http_response_code(500);
-        echo json_encode(['success' => false, 'error' => 'No files were uploaded due to an unknown server error.']);
         exit;
     }
 
-    echo json_encode(['success' => true, 'files' => $successfullyUploadedFiles]);
+    if (unlink($targetPath)) {
+        echo json_encode(['success' => true, 'message' => 'File deleted successfully.']);
+    } else {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Failed to delete file.']);
+    }
     exit;
 }
 
-// ==========================================
-// FILE LISTING & SORTING (GET Request)
-// ==========================================
-if (is_dir($uploadDirectory)) {
-    $scannedDirectoryFiles = scandir($uploadDirectory);
-    $filesWithDetailedInfo = [];
+// ---------------------------
+// POST handler (file uploads)
+// ---------------------------
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Return JSON by default for upload API
+    header('Content-Type: application/json');
 
-    foreach ($scannedDirectoryFiles as $file) {
-        if ($file !== '.' && $file !== '..') {
-            $fullFilePath = $uploadDirectory . $file;
-            if (is_file($fullFilePath)) {
-                $filesWithDetailedInfo[] = [
-                    'name' => $file,
-                    'mtime' => filemtime($fullFilePath),
-                    'size' => filesize($fullFilePath),
-                    'type' => mime_content_type($fullFilePath)
+    $incomingFiles = $_FILES['uploadedFiles'] ?? null;
+    $uploadedFilesResponse = [];
+    $hadUploadError = false;
+
+    // The HTML input uses uploadedFiles[] for multiple files
+    if ($incomingFiles && is_array($incomingFiles) && isset($incomingFiles['name'])) {
+        $count = count($incomingFiles['name']);
+        for ($i = 0; $i < $count; $i++) {
+            $originalName = $incomingFiles['name'][$i];
+            $safeName = basename($originalName);
+            $tmpPath = $incomingFiles['tmp_name'][$i];
+            $size = (int)$incomingFiles['size'][$i];
+            $error = (int)$incomingFiles['error'][$i];
+
+            // Basic validations
+            if ($error !== UPLOAD_ERR_OK) {
+                $hadUploadError = true;
+                continue;
+            }
+
+            if ($size > $maxUploadBytes) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error' => "File exceeds maximum size ({$safeName})"]);
+                exit;
+            }
+
+            // Ensure unique filename if collision — append timestamp
+            $targetPath = $uploadDirectory . $safeName;
+            if (file_exists($targetPath)) {
+                $pathInfo = pathinfo($safeName);
+                $uniqueName = $pathInfo['filename'] . '-' . time() . (isset($pathInfo['extension']) ? '.' . $pathInfo['extension'] : '');
+                $targetPath = $uploadDirectory . $uniqueName;
+                $safeName = $uniqueName;
+            }
+
+            if (move_uploaded_file($tmpPath, $targetPath)) {
+                $uploadedFilesResponse[] = [
+                    'name' => $safeName,
+                    'mtime' => filemtime($targetPath),
+                    'size' => filesize($targetPath),
+                    'type' => mime_content_type($targetPath)
                 ];
+            } else {
+                $hadUploadError = true;
             }
         }
     }
 
-    // Sort files by modification time (newest first)
-    usort($filesWithDetailedInfo, function ($firstFile, $secondFile) {
-        return $secondFile['mtime'] - $firstFile['mtime'];
-    });
+    if ($hadUploadError && empty($uploadedFilesResponse)) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Server error: files not saved.']);
+        exit;
+    }
 
-    $currentFilesList = $filesWithDetailedInfo;
+    echo json_encode(['success' => true, 'files' => $uploadedFilesResponse]);
+    exit;
 }
 
-$jsonFileListData = json_encode($currentFilesList);
-?>
+// ---------------------------
+// GET (listing files)
+// ---------------------------
+if (is_dir($uploadDirectory)) {
+    $allFiles = scandir($uploadDirectory);
+    $detailed = [];
+    foreach ($allFiles as $file) {
+        if ($file === '.' || $file === '..') continue;
+        $fullPath = $uploadDirectory . $file;
+        if (is_file($fullPath)) {
+            $detailed[] = [
+                'name' => $file,
+                'mtime' => filemtime($fullPath),
+                'size' => filesize($fullPath),
+                'type' => mime_content_type($fullPath)
+            ];
+        }
+    }
 
-<!DOCTYPE html>
+    // Sort by modification time, newest first
+    usort($detailed, function ($a, $b) {
+        return $b['mtime'] - $a['mtime'];
+    });
+
+    $fileList = $detailed;
+}
+
+// Prepare JSON for inline JS consumption
+$jsonFileList = json_encode($fileList, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+
+?>
+<!doctype html>
 <html lang="en">
 
 <head>
-    <meta charset="UTF-8">
+    <meta charset="utf-8" />
     <title>Professional File Manager</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
     <style>
+        /* -------------------------------------
+       Global Theme Variables 
+    -------------------------------------- */
         :root {
             --primary-color: #2563eb;
-            --primary-dark: #1d4ed8;
-            --secondary-color: #64748b;
+            --primary-hover: #1e4fd3;
+
             --success-color: #10b981;
             --danger-color: #ef4444;
-            --warning-color: #f59e0b;
-            --light-background: #f8fafc;
-            --dark-text: #1e293b;
+
             --border-color: #e2e8f0;
-            --shadow-light: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
-            --shadow-large: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --light-background: #f8fafc;
+
+            --text-dark: #1e293b;
+            --text-muted: #64748b;
+
+            --radius-lg: 12px;
+            --radius-md: 10px;
+            --radius-sm: 6px;
+
+            --shadow-soft: 0 1px 3px rgba(0, 0, 0, .06);
+            --shadow-button: 0 2px 6px rgba(0, 0, 0, 0.15);
+            --shadow-button-hover: 0 4px 10px rgba(0, 0, 0, 0.18);
         }
 
+        /* -------------------------------------
+       Reset
+    -------------------------------------- */
         * {
             margin: 0;
             padding: 0;
@@ -148,11 +198,9 @@ $jsonFileListData = json_encode($currentFilesList);
         }
 
         body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            font-family: Inter, system-ui, -apple-system;
             background: #f1f5f9;
-            color: #334155;
-            line-height: 1.6;
-            min-height: 100vh;
+            color: var(--text-dark);
             padding: 20px;
         }
 
@@ -161,180 +209,121 @@ $jsonFileListData = json_encode($currentFilesList);
             margin: 0 auto;
         }
 
-        .header {
-            background: white;
-            border-radius: 12px;
-            padding: 30px;
-            margin-bottom: 24px;
-            box-shadow: var(--shadow-light);
-            border: 1px solid var(--border-color);
-        }
-
-        .header h1 {
-            font-size: 28px;
-            font-weight: 700;
-            color: var(--dark-text);
-            margin-bottom: 8px;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .header p {
-            color: var(--secondary-color);
-            font-size: 16px;
-        }
-
+        /* -------------------------------------
+       Cards & Header
+    -------------------------------------- */
+        .header,
         .card {
-            background: white;
-            border-radius: 12px;
+            background: #fff;
+            border-radius: var(--radius-lg);
+            border: 1px solid var(--border-color);
             padding: 24px;
+            box-shadow: var(--shadow-soft);
             margin-bottom: 24px;
-            box-shadow: var(--shadow-light);
-            border: 1px solid var(--border-color);
         }
 
-        .button {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 20px;
-            border: none;
-            border-radius: 8px;
-            font-weight: 500;
-            font-size: 14px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            text-decoration: none;
+        .header {
+            padding: 30px;
+        }
+
+        /* -------------------------------------
+       Buttons (Modern + Calming)
+    -------------------------------------- */
+        button {
             background: var(--primary-color);
-            color: white;
-            border: 1px solid var(--primary-color);
+            color: #fff;
+            padding: 10px 18px;
+            border: none;
+            border-radius: var(--radius-md);
+            font-size: 15px;
+            font-weight: 500;
+            cursor: pointer;
+
+            transition:
+                background 0.2s ease,
+                transform 0.15s ease,
+                box-shadow 0.2s ease;
+
+            box-shadow: var(--shadow-button);
         }
 
-        .button:hover {
-            background: var(--primary-dark);
-            transform: translateY(-1px);
-            box-shadow: var(--shadow-light);
+        button:hover {
+            background: var(--primary-hover);
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-button-hover);
         }
 
-        .button-outline {
-            background: transparent;
-            color: var(--primary-color);
-            border: 1px solid var(--border-color);
+        button:active {
+            transform: scale(0.98);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
         }
 
-        .button-outline:hover {
-            background: var(--light-background);
-            border-color: var(--primary-color);
-        }
-
+        /* Success Button */
         .button-success {
             background: var(--success-color);
-            border-color: var(--success-color);
         }
 
-        .button-danger {
-            background: var(--danger-color);
-            border-color: var(--danger-color);
+        .button-success:hover {
+            background: #0da973;
         }
 
-        .button:disabled {
-            opacity: 0.6;
-            cursor: not-allowed;
-            transform: none;
-        }
-
+        /* -------------------------------------
+       Upload Zone
+    -------------------------------------- */
         .upload-drop-zone {
             border: 2px dashed #cbd5e1;
-            border-radius: 8px;
+            background: #fafafa;
+            border-radius: var(--radius-md);
             padding: 40px 20px;
             text-align: center;
-            cursor: pointer;
-            margin-top: 16px;
-            background: #fafafa;
-            transition: all 0.3s ease;
+            transition: all .3s ease;
         }
 
         .upload-drop-zone.highlight {
             border-color: var(--primary-color);
             background: #f0f9ff;
-            border-width: 3px;
         }
 
         .upload-drop-zone.highlight-internal {
             border-color: var(--success-color);
             background: #f0fdf4;
-            border-width: 3px;
         }
 
-        .file-select-trigger {
-            color: var(--primary-color);
-            font-weight: 600;
-            font-size: 16px;
-        }
-
-        .upload-status {
-            margin: 16px 0;
-            padding: 12px;
-            border-radius: 6px;
-            background: #f8fafc;
-            border: 1px solid var(--border-color);
-        }
-
+        /* -------------------------------------
+       File List
+    -------------------------------------- */
         .file-grid {
             display: grid;
-            gap: 16px;
+            gap: 12px;
         }
 
         .file-item {
             display: flex;
             align-items: center;
-            padding: 16px;
-            background: white;
+            background: #fff;
+            padding: 14px;
             border: 1px solid var(--border-color);
-            border-radius: 8px;
-            transition: all 0.2s ease;
+            border-radius: var(--radius-md);
             cursor: grab;
-        }
-
-        .file-item:active {
-            cursor: grabbing;
-        }
-
-        .file-item:hover {
-            border-color: var(--primary-color);
-            box-shadow: var(--shadow-light);
+            transition: all .2s ease;
         }
 
         .file-item.dragging {
             opacity: 0.6;
-            background: #e0f2fe;
-            border: 2px dashed var(--primary-color);
-            transform: scale(0.98);
+            transform: scale(0.99);
+            border-style: dashed;
         }
 
         .file-icon {
             width: 48px;
             height: 48px;
-            margin-right: 16px;
-            border-radius: 6px;
-            overflow: hidden;
+            background: #f8fafc;
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-sm);
             display: flex;
             align-items: center;
             justify-content: center;
-            background: #f8fafc;
-            border: 1px solid var(--border-color);
-            flex-shrink: 0;
-        }
-
-        .file-icon img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-        }
-
-        .file-icon .icon-placeholder {
-            font-size: 20px;
+            margin-right: 12px;
         }
 
         .file-info {
@@ -344,106 +333,54 @@ $jsonFileListData = json_encode($currentFilesList);
 
         .file-name {
             font-weight: 600;
-            color: var(--dark-text);
-            margin-bottom: 4px;
+            color: var(--text-dark);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
 
         .file-meta {
-            display: flex;
-            gap: 16px;
             font-size: 12px;
-            color: var(--secondary-color);
+            color: var(--text-muted);
+            display: flex;
+            gap: 12px;
         }
 
         .file-actions {
             display: flex;
             gap: 8px;
-            align-items: center;
-            flex-shrink: 0;
         }
 
         .action-button {
-            padding: 6px 12px;
+            padding: 6px 10px;
+            border-radius: var(--radius-sm);
+            background: #fff;
             border: 1px solid var(--border-color);
-            border-radius: 6px;
-            background: white;
-            color: var(--secondary-color);
             cursor: pointer;
-            font-size: 12px;
-            font-weight: 500;
-            transition: all 0.2s ease;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
+            font-size: 13px;
+
+            transition: background .2s ease;
         }
 
         .action-button:hover {
-            background: var(--light-background);
-            border-color: var(--primary-color);
+            background: #f1f5f9;
+        }
+
+        /* -------------------------------------
+       Status Messages
+    -------------------------------------- */
+        .status-info,
+        .status-success,
+        .status-error {
+            padding: 12px;
+            border-radius: var(--radius-sm);
+            margin-top: 8px;
+        }
+
+        .status-info {
             color: var(--primary-color);
-        }
-
-        .action-button.danger:hover {
-            background: #fef2f2;
-            border-color: var(--danger-color);
-            color: var(--danger-color);
-        }
-
-        .new-upload-badge {
-            background: var(--success-color);
-            color: white;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 11px;
-            font-weight: 600;
-            margin-left: 8px;
-        }
-
-        .hidden {
-            display: none !important;
-        }
-
-        .file-count-badge {
-            background: var(--light-background);
-            color: var(--secondary-color);
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 14px;
-            font-weight: 500;
-        }
-
-        .section-title {
-            font-size: 18px;
-            font-weight: 600;
-            color: var(--dark-text);
-            margin-bottom: 16px;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .drag-handle {
-            color: #cbd5e1;
-            margin-right: 12px;
-            cursor: grab;
-            flex-shrink: 0;
-            padding: 8px;
-            border-radius: 4px;
-            transition: all 0.2s ease;
-            user-select: none;
-        }
-
-        .drag-handle:hover {
-            background: var(--light-background);
-            color: var(--primary-color);
-        }
-
-        .drag-handle:active {
-            cursor: grabbing;
+            background: #f0f9ff;
+            border: 1px solid #bae6fd;
         }
 
         .status-success {
@@ -458,574 +395,564 @@ $jsonFileListData = json_encode($currentFilesList);
             border: 1px solid #fecaca;
         }
 
-        .status-info {
-            color: var(--primary-color);
-            background: #f0f9ff;
-            border: 1px solid #bae6fd;
-        }
-
+        /* -------------------------------------
+       Responsive Layout
+    -------------------------------------- */
         @media (max-width: 768px) {
             .file-item {
                 flex-direction: column;
                 align-items: flex-start;
-                gap: 12px;
             }
 
             .file-actions {
                 width: 100%;
                 justify-content: flex-end;
             }
-
-            .file-meta {
-                flex-wrap: wrap;
-                gap: 8px;
-            }
         }
     </style>
+
 </head>
 
 <body>
     <div class="container">
         <div class="header">
             <h1>📁 File Manager</h1>
-            <p>Upload, manage, and organize your files with ease</p>
+            <p>Upload, manage, and organize your files</p>
         </div>
 
         <div class="card">
-            <button id="addFilesButton" class="button">➕ Add Files</button>
-            <div id="fileUploadSection" class="hidden">
-                <h3 class="section-title">Upload Files</h3>
-                <div id="uploadDropZone" class="upload-drop-zone">
-                    <p style="margin-bottom: 12px;">
-                        <span id="fileSelectTrigger" class="file-select-trigger">Drag and drop files here or click to browse</span>
-                    </p>
-                    <input type="file" id="fileInputElement" multiple accept="*" style="display: none;">
-                    <div id="uploadStatus" class="upload-status status-info">No files selected</div>
-                    <button id="uploadButton" class="button button-success" disabled>📤 Upload Files</button>
+            <button id="btnToggleUpload" class="button">➕ Add Files</button>
+            <div id="uploadSection" class="hidden" style="margin-top:16px; display:none">
+                <h3>Upload Files</h3>
+                <div id="dropZone" class="upload-drop-zone" style="margin-top:12px">
+                    <p><span id="triggerFileBrowse" style="color:var(--primary-color);font-weight:600;cursor:pointer">Drag and drop files here or click to browse</span></p>
+                    <input type="file" id="inputFiles" multiple style="display:none" />
+                    <div id="uploadStatus" class="status-info">No files selected</div>
+                    <div style="margin-top:12px">
+                        <button id="btnUpload" class="button button-success" disabled>📤 Upload Files</button>
+                    </div>
                 </div>
             </div>
         </div>
 
         <div class="card">
-            <h2 class="section-title">
-                📋 File List
-                <span class="file-count-badge" id="fileCountDisplay">0 files</span>
-            </h2>
-            <div class="file-grid" id="fileListContainer"></div>
+            <h2 style="display:flex;align-items:center;gap:12px">📋 File List <span id="fileCount" style="background:#f8fafc;padding:6px 10px;border-radius:12px;color:#64748b;margin-left:auto">0 files</span></h2>
+            <div id="fileGrid" class="file-grid" style="margin-top:12px"></div>
         </div>
     </div>
 
     <script>
-        // ==========================================
-        // APPLICATION CONSTANTS AND INITIALIZATION
-        // ==========================================
-        const INITIAL_FILE_LIST = <?php echo $jsonFileListData; ?>;
-        const UPLOAD_DIRECTORY = '<?php echo $uploadDirectory; ?>';
-        const MAXIMUM_FILE_SIZE = 500 * 1024 * 1024; // 5MB
-
-        document.addEventListener('DOMContentLoaded', initializeFileManager);
-
-        function initializeFileManager() {
-            // ==========================================
-            // DOM ELEMENT REFERENCES
-            // ==========================================
-            const addFilesButton = document.getElementById('addFilesButton');
-            const fileUploadSection = document.getElementById('fileUploadSection');
-            const uploadDropZone = document.getElementById('uploadDropZone');
-            const fileInputElement = document.getElementById('fileInputElement');
-            const fileSelectTrigger = document.getElementById('fileSelectTrigger');
-            const uploadButton = document.getElementById('uploadButton');
-            const uploadStatus = document.getElementById('uploadStatus');
-            const fileListContainer = document.getElementById('fileListContainer');
-            const fileCountDisplay = document.getElementById('fileCountDisplay');
-
-            // ==========================================
-            // APPLICATION STATE
-            // ==========================================
-            let filesPendingUpload = [];
-            let draggedFileInformation = null;
-
-            // ==========================================
-            // FILE ICON AND DISPLAY UTILITIES
-            // ==========================================
-            function getFileIconHTML(fileType, fileName, fileUrl) {
-                if (fileType.startsWith('image/')) {
-                    return `
-                        <img src="${fileUrl}" alt="${fileName}" 
-                             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-                        <div class="icon-placeholder" style="display: none;">🖼️</div>
-                    `;
-                }
-
-                const iconMap = {
-                    'application/pdf': '📄',
-                    'word': '📝',
-                    'document': '📝',
-                    'zip': '📦',
-                    'compressed': '📦',
-                    'excel': '📊',
-                    'spreadsheet': '📊'
-                };
-
-                for (const [key, icon] of Object.entries(iconMap)) {
-                    if (fileType.includes(key) || fileName.includes(`.${key}`)) {
-                        return `<div class="icon-placeholder">${icon}</div>`;
-                    }
-                }
-
-                if (fileName.endsWith('.txt')) {
-                    return '<div class="icon-placeholder">📄</div>';
-                }
-
-                return '<div class="icon-placeholder">📁</div>';
-            }
-
-            function formatFileSize(bytes) {
-                if (bytes === 0) return '0 Bytes';
-                const kilobyte = 1024;
-                const sizeUnits = ['Bytes', 'KB', 'MB', 'GB'];
-                const unitIndex = Math.floor(Math.log(bytes) / Math.log(kilobyte));
-                return parseFloat((bytes / Math.pow(kilobyte, unitIndex)).toFixed(2)) + ' ' + sizeUnits[unitIndex];
-            }
-
-            function formatTimestamp(timestamp) {
-                const date = new Date(timestamp * 1000);
-                return date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
-            }
-
-            function updateFileCountDisplay() {
-                const fileCount = fileListContainer.children.length;
-                fileCountDisplay.textContent = `${fileCount} file${fileCount !== 1 ? 's' : ''}`;
-            }
-
-            function setUploadStatus(message, type = 'info') {
-                uploadStatus.textContent = message;
-                uploadStatus.className = `upload-status status-${type}`;
-            }
-
-            // ==========================================
-            // FILE OPERATIONS
-            // ==========================================
-            function openFileInNewTab(fileUrl) {
-                window.open(fileUrl, '_blank');
-            }
-
-            function downloadFile(fileUrl, fileName) {
-                const downloadLink = document.createElement('a');
-                downloadLink.href = fileUrl;
-                downloadLink.download = fileName;
-                downloadLink.target = '_blank';
-                document.body.appendChild(downloadLink);
-                downloadLink.click();
-                document.body.removeChild(downloadLink);
-            }
-
-            function deleteFile(fileName, fileListItem) {
-                if (!confirm(`Are you sure you want to delete "${fileName}"?`)) return;
-
-                const deleteRequest = new XMLHttpRequest();
-                deleteRequest.open('DELETE', window.location.href, true);
-                deleteRequest.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-
-                deleteRequest.onload = function() {
-                    if (deleteRequest.status === 200) {
-                        fileListItem.remove();
-                        updateFileCountDisplay();
-                        setUploadStatus(`File "${fileName}" deleted successfully`, 'success');
-                    } else {
-                        let errorMessage = deleteRequest.responseText;
-                        try {
-                            errorMessage = JSON.parse(deleteRequest.responseText).message;
-                        } catch (error) {
-                            // Use raw response if JSON parsing fails
-                        }
-                        alert(`Error deleting file: ${errorMessage}`);
-                    }
-                };
-
-                deleteRequest.onerror = function() {
-                    alert('Network error, failed to delete file.');
-                };
-
-                deleteRequest.send(`fileName=${encodeURIComponent(fileName)}`);
-            }
-
-            // ==========================================
-            // EXTERNAL APP DRAG & DROP (Solution 1)
-            // ==========================================
-            async function fetchFileFromServer(fileUrl, fileName) {
-                try {
-                    const response = await fetch(fileUrl);
-                    if (!response.ok) throw new Error('Network response was not ok');
-
-                    const fileBlob = await response.blob();
-                    return new File([fileBlob], fileName, {
-                        type: fileBlob.type,
-                        lastModified: Date.now()
-                    });
-                } catch (error) {
-                    console.error('Error fetching file for drag operation:', error);
-                    return null;
-                }
-            }
-
-            function setupExternalFileDrag(fileItem, fileUrl, fileName, fileType) {
-                fileItem.addEventListener('dragstart', async (dragEvent) => {
-                    dragEvent.stopPropagation();
-
-                    // Set basic drag data for URL-based transfers
-                    dragEvent.dataTransfer.setData('text/uri-list', fileUrl);
-                    dragEvent.dataTransfer.setData('text/plain', fileUrl);
-                    dragEvent.dataTransfer.setData('DownloadURL', `application/octet-stream:${fileName}:${fileUrl}`);
-                    dragEvent.dataTransfer.effectAllowed = 'copyMove';
-
-                    // Add visual feedback
-                    fileItem.classList.add('dragging');
-
-                    try {
-                        // Fetch actual file for external applications
-                        const fileObject = await fetchFileFromServer(fileUrl, fileName);
-
-                        if (fileObject) {
-                            // Provide actual File object for external apps
-                            const dataTransfer = dragEvent.dataTransfer;
-
-                            // Modern browsers with DataTransferItemList
-                            if (dataTransfer.items) {
-                                dataTransfer.items.add(fileObject);
-                            }
-
-                            // Legacy support with DataTransfer files
-                            dataTransfer.files = [fileObject];
-
-                            console.log('File ready for external drag:', fileName, fileObject.size, fileObject.type);
-                        }
-                    } catch (error) {
-                        console.warn('Could not load file for external drag operation:', error);
-                    }
-                });
-
-                fileItem.addEventListener('dragend', (dragEvent) => {
-                    fileItem.classList.remove('dragging');
-                });
-            }
-
-            // ==========================================
-            // INTERNAL DRAG & DROP (Solution 2)
-            // ==========================================
-            function initializeInternalDragDrop() {
-                // Track drag start from file list
-                fileListContainer.addEventListener('dragstart', (dragEvent) => {
-                    const draggedFileItem = dragEvent.target.closest('.file-item');
-                    if (!draggedFileItem) return;
-
-                    const fileName = draggedFileItem.getAttribute('data-file-name');
-                    const fileUrl = draggedFileItem.getAttribute('data-file-url');
-
-                    if (fileName && fileUrl) {
-                        draggedFileInformation = {
-                            fileName,
-                            fileUrl
-                        };
-
-                        // Set data for internal transfer recognition
-                        dragEvent.dataTransfer.setData('application/x-internal-file', JSON.stringify({
-                            fileName: fileName,
-                            fileUrl: fileUrl,
-                            internalTransfer: true
-                        }));
-
-                        dragEvent.dataTransfer.effectAllowed = 'copy';
-                        draggedFileItem.classList.add('dragging');
-                    }
-                });
-
-                fileListContainer.addEventListener('dragend', (dragEvent) => {
-                    const draggedFileItem = dragEvent.target.closest('.file-item');
-                    if (draggedFileItem) {
-                        draggedFileItem.classList.remove('dragging');
-                    }
-                    draggedFileInformation = null;
-                });
-
-                // Enhanced drop zone handling
-                uploadDropZone.addEventListener('dragover', (dragEvent) => {
-                    dragEvent.preventDefault();
-                    dragEvent.stopPropagation();
-
-                    // Check if it's an internal file drag
-                    const isInternalDrag = dragEvent.dataTransfer.types.includes('application/x-internal-file');
-
-                    if (isInternalDrag) {
-                        uploadDropZone.classList.add('highlight-internal');
-                        dragEvent.dataTransfer.dropEffect = 'copy';
-                    } else {
-                        uploadDropZone.classList.add('highlight');
-                    }
-                });
-
-                uploadDropZone.addEventListener('dragleave', (dragEvent) => {
-                    if (!uploadDropZone.contains(dragEvent.relatedTarget)) {
-                        uploadDropZone.classList.remove('highlight', 'highlight-internal');
-                    }
-                });
-
-                uploadDropZone.addEventListener('drop', async (dropEvent) => {
-                    dropEvent.preventDefault();
-                    dropEvent.stopPropagation();
-                    uploadDropZone.classList.remove('highlight', 'highlight-internal');
-
-                    // Handle internal file drop first
-                    const internalDragData = dropEvent.dataTransfer.getData('application/x-internal-file');
-
-                    if (internalDragData) {
-                        try {
-                            const fileInfo = JSON.parse(internalDragData);
-                            await processInternalFileDrop(fileInfo);
-                            return;
-                        } catch (error) {
-                            console.error('Error processing internal file drop:', error);
-                            setUploadStatus('Error processing file drop', 'error');
-                        }
-                    }
-
-                    // Handle regular file drops (from desktop)
-                    const droppedFiles = dropEvent.dataTransfer.files;
-                    if (droppedFiles.length > 0) {
-                        processSelectedFiles(droppedFiles);
-                    }
-                });
-            }
-
-            async function processInternalFileDrop(fileInfo) {
-                const {
-                    fileName,
-                    fileUrl
-                } = fileInfo;
-
-                try {
-                    setUploadStatus(`Processing "${fileName}"...`, 'info');
-
-                    // Fetch the file from server
-                    const response = await fetch(fileUrl);
-                    if (!response.ok) throw new Error('Failed to fetch file from server');
-
-                    const fileBlob = await response.blob();
-
-                    // Create a File object from the blob
-                    const fileObject = new File([fileBlob], fileName, {
-                        type: fileBlob.type,
-                        lastModified: Date.now()
-                    });
-
-                    // Add to upload queue
-                    if (fileObject.size <= MAXIMUM_FILE_SIZE) {
-                        filesPendingUpload.push(fileObject);
-                        const totalSize = filesPendingUpload.reduce((total, file) => total + file.size, 0);
-                        setUploadStatus(`Ready to upload: ${filesPendingUpload.length} files (${formatFileSize(totalSize)})`, 'success');
-                        uploadButton.disabled = false;
-                    } else {
-                        setUploadStatus(`File too large: "${fileName}" (${formatFileSize(fileObject.size)})`, 'error');
-                    }
-
-                } catch (error) {
-                    console.error('Error handling internal file drop:', error);
-                    setUploadStatus(`Failed to process "${fileName}"`, 'error');
-                }
-            }
-
-            // ==========================================
-            // FILE LIST MANAGEMENT
-            // ==========================================
-            function updateFileListDisplay(filesData, markAsNew = false) {
-                filesData.forEach(file => {
-                    const fileUrl = UPLOAD_DIRECTORY + file.name;
-                    const fileIconHTML = getFileIconHTML(file.type, file.name, fileUrl);
-
-                    const fileItem = document.createElement('div');
-                    fileItem.className = 'file-item';
-                    fileItem.draggable = true;
-                    fileItem.setAttribute('data-file-url', fileUrl);
-                    fileItem.setAttribute('data-file-name', file.name);
-                    fileItem.setAttribute('data-file-type', file.type);
-
-                    fileItem.innerHTML = `
-                        <div class="drag-handle" title="Drag to other apps or upload area">⋮⋮</div>
-                        <div class="file-icon">
-                            ${fileIconHTML}
-                        </div>
-                        <div class="file-info">
-                            <div class="file-name">
-                                ${file.name}
-                                ${markAsNew ? '<span class="new-upload-badge">NEW</span>' : ''}
-                            </div>
-                            <div class="file-meta">
-                                <span>Size: ${formatFileSize(file.size)}</span>
-                                <span>Modified: ${formatTimestamp(file.mtime)}</span>
-                                <span>Type: ${file.type}</span>
-                            </div>
-                        </div>
-                        <div class="file-actions">
-                            <button class="action-button" onclick="window.fileManager.openFileInNewTab('${fileUrl}')">
-                                👁️ View
-                            </button>
-                            <button class="action-button" onclick="window.fileManager.downloadFile('${fileUrl}', '${file.name}')">
-                                📥 Download
-                            </button>
-                            <button class="action-button danger" onclick="window.fileManager.deleteFile('${file.name}', this.closest('.file-item'))">
-                                🗑️ Delete
-                            </button>
-                        </div>
-                    `;
-
-                    // Setup drag handlers for both external and internal operations
-                    setupExternalFileDrag(fileItem, fileUrl, file.name, file.type);
-
-                    if (markAsNew) {
-                        fileListContainer.prepend(fileItem);
-                    } else {
-                        fileListContainer.appendChild(fileItem);
-                    }
-                });
-                updateFileCountDisplay();
-            }
-
-            // ==========================================
-            // FILE UPLOAD HANDLING
-            // ==========================================
-            function processSelectedFiles(fileList) {
-                filesPendingUpload = [];
-                let totalFileSize = 0;
-                let hasValidFiles = true;
-                const oversizedFiles = [];
-
-                for (let i = 0; i < fileList.length; i++) {
-                    const file = fileList[i];
-                    if (file.size > MAXIMUM_FILE_SIZE) {
-                        oversizedFiles.push(`${file.name} (${formatFileSize(file.size)})`);
-                        hasValidFiles = false;
-                    } else {
-                        filesPendingUpload.push(file);
-                        totalFileSize += file.size;
-                    }
-                }
-
-                if (!hasValidFiles) {
-                    if (filesPendingUpload.length > 0) {
-                        setUploadStatus(
-                            `Some files too large: ${oversizedFiles.join(', ')}\n` +
-                            `Ready: ${filesPendingUpload.length} files (${formatFileSize(totalFileSize)})`,
-                            'error'
-                        );
-                    } else {
-                        setUploadStatus(`Files too large: ${oversizedFiles.join(', ')}`, 'error');
-                    }
-                } else if (filesPendingUpload.length > 0) {
-                    setUploadStatus(`Ready to upload: ${filesPendingUpload.length} files (${formatFileSize(totalFileSize)})`, 'success');
-                } else {
-                    setUploadStatus('No files selected', 'info');
-                }
-
-                uploadButton.disabled = filesPendingUpload.length === 0;
-            }
-
-            function uploadPendingFiles() {
-                if (filesPendingUpload.length === 0) return;
-
-                setUploadStatus('Uploading files...', 'info');
-                uploadButton.disabled = true;
-
-                const formData = new FormData();
-                filesPendingUpload.forEach((file) => {
-                    formData.append('uploadedFiles[]', file);
-                });
-
-                const uploadRequest = new XMLHttpRequest();
-                uploadRequest.open('POST', window.location.href, true);
-
-                uploadRequest.onload = function() {
-                    uploadButton.disabled = false;
-
-                    try {
-                        const responseData = JSON.parse(uploadRequest.responseText);
-
-                        if (uploadRequest.status === 200 && responseData.success) {
-                            setUploadStatus('Upload successful!', 'success');
-                            updateFileListDisplay(responseData.files, true);
-                            fileUploadSection.classList.add('hidden');
-                            filesPendingUpload = [];
-                        } else {
-                            setUploadStatus(`Upload failed: ${responseData.error || 'Unknown error'}`, 'error');
-                        }
-                    } catch (error) {
-                        console.error('Parse error:', error, 'Response:', uploadRequest.responseText);
-                        setUploadStatus('Upload successful! Refreshing file list...', 'success');
-
-                        // If parsing fails but upload worked, reload to show new files
-                        setTimeout(() => {
-                            window.location.reload();
-                        }, 1000);
-                    }
-                };
-
-                uploadRequest.onerror = function() {
-                    uploadButton.disabled = false;
-                    setUploadStatus('Network error, upload failed', 'error');
-                };
-
-                uploadRequest.upload.onprogress = function(progressEvent) {
-                    if (progressEvent.lengthComputable) {
-                        const percentComplete = (progressEvent.loaded / progressEvent.total) * 100;
-                        setUploadStatus(`Uploading... ${percentComplete.toFixed(1)}%`, 'info');
-                    }
-                };
-
-                uploadRequest.send(formData);
-            }
-
-            // ==========================================
-            // EVENT LISTENER SETUP
-            // ==========================================
-            addFilesButton.addEventListener('click', () => {
-                fileUploadSection.classList.toggle('hidden');
-                filesPendingUpload = [];
-                setUploadStatus('No files selected', 'info');
-                uploadButton.disabled = true;
-            });
-
-            fileSelectTrigger.addEventListener('click', () => fileInputElement.click());
-            fileInputElement.addEventListener('change', (event) => processSelectedFiles(event.target.files));
-
-            // Drag and drop event prevention
-            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-                uploadDropZone.addEventListener(eventName, preventEventDefaults, false);
-            });
-
-            function preventEventDefaults(event) {
-                event.preventDefault();
-                event.stopPropagation();
-            }
-
-            uploadButton.addEventListener('click', uploadPendingFiles);
-
-            // ==========================================
-            // INITIALIZATION
-            // ==========================================
-            if (Array.isArray(INITIAL_FILE_LIST)) {
-                updateFileListDisplay(INITIAL_FILE_LIST, false);
-            }
-
-            initializeInternalDragDrop();
-
-            // ==========================================
-            // GLOBAL ACCESS FOR HTML EVENT HANDLERS
-            // ==========================================
-            window.fileManager = {
-                openFileInNewTab,
-                downloadFile,
-                deleteFile
-            };
+        /* ============================
+   Client-side file manager code
+   ============================
+   - Clear variable names
+   - Detailed comments
+   - External drag: attempts to attach real File objects to dataTransfer
+   - Internal drag: marks drags as internal and converts server file to File object on drop
+*/
+
+        // Data injected from PHP
+        const INITIAL_FILES = <?php echo $jsonFileList ?? '[]'; ?>;
+        const UPLOAD_DIR = '<?php echo addslashes($uploadDirectory); ?>';
+        const MAX_UPLOAD_SIZE_BYTES = <?php echo $maxUploadBytes; ?>; // 5MB
+
+        // DOM elements
+        const btnToggleUpload = document.getElementById('btnToggleUpload');
+        const uploadSection = document.getElementById('uploadSection');
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('inputFiles');
+        const triggerFileBrowse = document.getElementById('triggerFileBrowse');
+        const uploadStatus = document.getElementById('uploadStatus');
+        const btnUploadNow = document.getElementById('btnUpload');
+        const fileGrid = document.getElementById('fileGrid');
+        const fileCountBadge = document.getElementById('fileCount');
+
+        // State
+        let uploadQueue = []; // Array<File> pending upload
+        let dragOriginInfo = null; // Info while dragging from file list
+        const blobCache = new Map(); // Cache for fetched Blobs: key = fileUrl -> { blob, mimeType, fetchedAt }
+
+        // Utility: format bytes
+        function humanFileSize(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
         }
+
+        // Utility: format timestamp (PHP provided mtime is seconds)
+        function formatTimestamp(seconds) {
+            const d = new Date(seconds * 1000);
+            return d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+        }
+
+        // Update file count
+        function refreshFileCount() {
+            const count = fileGrid.children.length;
+            fileCountBadge.textContent = `${count} file${count !== 1 ? 's' : ''}`;
+        }
+
+        // Show status message
+        function showUploadStatus(message, type = 'info') {
+            uploadStatus.textContent = message;
+            uploadStatus.className = (type === 'info' ? 'status-info' : (type === 'success' ? 'status-success' : 'status-error'));
+        }
+
+        // Open in new tab
+        function openFile(fileUrl) {
+            window.open(fileUrl, '_blank');
+        }
+
+        // Download via anchor
+        function downloadFile(fileUrl, fileName) {
+            const a = document.createElement('a');
+            a.href = fileUrl;
+            a.download = fileName;
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+
+        // Delete file (calls PHP DELETE)
+        function deleteFile(fileName, listItemElement) {
+            if (!confirm(`Are you sure you want to delete "${fileName}"?`)) return;
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('DELETE', window.location.href, true);
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+
+            xhr.onload = function() {
+                if (xhr.status === 200) {
+                    listItemElement.remove();
+                    refreshFileCount();
+                    showUploadStatus(`File "${fileName}" deleted.`, 'success');
+                } else {
+                    let err = xhr.responseText;
+                    try {
+                        err = JSON.parse(xhr.responseText).message;
+                    } catch (e) {}
+                    alert('Error deleting file: ' + err);
+                }
+            };
+
+            xhr.onerror = function() {
+                alert('Network error while deleting file.');
+            };
+
+            xhr.send(`fileName=${encodeURIComponent(fileName)}`);
+        }
+
+        /* ---------------------------
+           FILE ICON helper (small)
+           --------------------------- */
+        function buildFileIconHTML(mimeType, fileName, fileUrl) {
+            if (mimeType && mimeType.startsWith('image/')) {
+                return `<img src="${fileUrl}" alt="${fileName}" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'">` +
+                    `<div class="file-icon-placeholder" style="display:none">🖼️</div>`;
+            }
+            const map = {
+                pdf: '📄',
+                word: '📝',
+                zip: '📦',
+                excel: '📊',
+                txt: '📄'
+            };
+            for (const key in map) {
+                if ((mimeType && mimeType.includes(key)) || fileName.toLowerCase().endsWith('.' + key)) {
+                    return `<div>${map[key]}</div>`;
+                }
+            }
+            return `<div>📁</div>`;
+        }
+
+        /* ============================
+           PREFETCH & attach File to DataTransfer
+           ============================
+           Approach:
+           - When user mouses down on a file-item, start fetching its blob (prefetch).
+           - On dragstart, synchronously attach File object to dataTransfer if available.
+           - Fallbacks: set DownloadURL and text/uri-list.
+        */
+
+        // Prefetch a file blob and cache it
+        async function fetchAndCacheBlob(fileUrl, fileName) {
+            try {
+                // reuse cached if recent
+                const cached = blobCache.get(fileUrl);
+                if (cached && (Date.now() - cached.fetchedAt) < (5 * 60 * 1000)) { // 5 minutes
+                    return cached;
+                }
+
+                const resp = await fetch(fileUrl, {
+                    credentials: 'same-origin'
+                });
+                if (!resp.ok) throw new Error('Fetch failed: ' + resp.status);
+                const blob = await resp.blob();
+                const entry = {
+                    blob,
+                    mimeType: blob.type || 'application/octet-stream',
+                    fetchedAt: Date.now(),
+                    name: fileName
+                };
+                blobCache.set(fileUrl, entry);
+                return entry;
+            } catch (err) {
+                console.warn('fetchAndCacheBlob error', err, fileUrl);
+                return null;
+            }
+        }
+
+        function tryAttachFileToDataTransfer(dataTransfer, fileName, blob, mimeType, fileUrl) {
+            try {
+                const file = new File([blob], fileName, {
+                    type: mimeType || 'application/octet-stream',
+                    lastModified: Date.now()
+                });
+
+                // Preferred (modern): dataTransfer.items.add(file)
+                if (dataTransfer.items && typeof dataTransfer.items.add === 'function') {
+                    try {
+                        dataTransfer.items.add(file);
+                        return true;
+                    } catch (err) {
+                        console.warn('dataTransfer.items.add failed:', err);
+                    }
+                }
+
+                // Fallback: set DownloadURL and text/uri-list; some apps accept these
+                try {
+                    dataTransfer.setData('DownloadURL', `${mimeType || 'application/octet-stream'}:${fileName}:${fileUrl}`);
+                } catch (e) {
+                    /* ignore */
+                }
+                try {
+                    const blobUrl = URL.createObjectURL(blob);
+                    dataTransfer.setData('text/uri-list', blobUrl);
+                    dataTransfer.setData('text/plain', blobUrl);
+                } catch (e) {
+                    /* ignore */
+                }
+
+                return false;
+            } catch (err) {
+                console.error('tryAttachFileToDataTransfer error', err);
+                return false;
+            }
+        }
+
+        /* ============================
+           Rendering file list & wiring drag events
+           ============================ */
+        function renderFileList(filesArray, markAsNew = false) {
+            filesArray.forEach(file => {
+                const fileUrl = UPLOAD_DIR + file.name;
+                const item = document.createElement('div');
+                item.className = 'file-item';
+                item.draggable = true;
+                item.setAttribute('data-file-url', fileUrl);
+                item.setAttribute('data-file-name', file.name);
+                item.setAttribute('data-file-type', file.type || 'application/octet-stream');
+
+                item.innerHTML = `
+            <div class="file-icon">${buildFileIconHTML(file.type || '', file.name, fileUrl)}</div>
+            <div class="file-info">
+                <div class="file-name">${file.name}${markAsNew ? ' <span style="color:#fff;background:'+getComputedStyle(document.documentElement).getPropertyValue('--success-color')+';padding:2px 8px;border-radius:10px;margin-left:8px;font-size:11px">NEW</span>' : ''}</div>
+                <div class="file-meta">
+                    <span>Size: ${humanFileSize(file.size)}</span>
+                    <span>Modified: ${formatTimestamp(file.mtime)}</span>
+                    <span>Type: ${file.type || '—'}</span>
+                </div>
+            </div>
+            <div class="file-actions">
+                <button class="action-button view-btn">👁️ View</button>
+                <button class="action-button download-btn">📥 Download</button>
+                <button class="action-button delete-btn" style="color:var(--danger-color)">🗑️ Delete</button>
+            </div>
+        `;
+
+                // Buttons
+                item.querySelector('.view-btn').addEventListener('click', () => openFile(fileUrl));
+                item.querySelector('.download-btn').addEventListener('click', () => downloadFile(fileUrl, file.name));
+                item.querySelector('.delete-btn').addEventListener('click', (e) => deleteFile(file.name, item));
+
+                // --- Drag & Drop wiring for both external and internal usage ---
+
+                // Prefetch on mousedown/touchstart so the blob is ready on dragstart
+                item.addEventListener('mousedown', () => {
+                    fetchAndCacheBlob(fileUrl, file.name).catch(() => {});
+                }, {
+                    passive: true
+                });
+                item.addEventListener('touchstart', () => {
+                    fetchAndCacheBlob(fileUrl, file.name).catch(() => {});
+                }, {
+                    passive: true
+                });
+
+                // dragstart: set both URL data and attempt to attach real File
+                item.addEventListener('dragstart', async (ev) => {
+                    ev.stopPropagation();
+                    const dt = ev.dataTransfer;
+                    const fileName = item.getAttribute('data-file-name');
+                    const fileType = item.getAttribute('data-file-type') || 'application/octet-stream';
+
+                    // Provide basic fallback data (URL) so that environments that can't accept File can at least get a link
+                    dt.setData('text/uri-list', fileUrl);
+                    dt.setData('text/plain', fileUrl);
+                    dt.setData('DownloadURL', `${fileType}:${fileName}:${fileUrl}`);
+                    dt.effectAllowed = 'copyMove';
+
+                    // Add an internal mark for internal drop recognition
+                    dt.setData('application/x-internal-file', JSON.stringify({
+                        fileName,
+                        fileUrl,
+                        fileType,
+                        internalTransfer: true
+                    }));
+
+                    // Visual feedback
+                    item.classList.add('dragging');
+
+                    // Try to attach real File object from cache (or fetch if missing)
+                    let cached = blobCache.get(fileUrl);
+                    if (!cached) {
+                        cached = await fetchAndCacheBlob(fileUrl, fileName);
+                    }
+
+                    if (cached && cached.blob) {
+                        tryAttachFileToDataTransfer(dt, fileName, cached.blob, cached.mimeType, fileUrl);
+                        console.debug('Attempted to attach File object for', fileName);
+                    } else {
+                        console.debug('No blob available to attach for', fileName);
+                    }
+                });
+
+                item.addEventListener('dragend', () => {
+                    item.classList.remove('dragging');
+                });
+
+                fileGrid.appendChild(item);
+            });
+
+            refreshFileCount();
+        }
+
+        /* ============================
+           Internal drop zone handling
+           ============================
+           Accepts:
+           - Desktop FileList drag (dataTransfer.files)
+           - Internal drag (application/x-internal-file): converts server file to File object
+        */
+        function initializeDropZone() {
+            // Prevent default behaviour on these events for proper drop handling
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(name => {
+                dropZone.addEventListener(name, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }, false);
+            });
+
+            dropZone.addEventListener('dragover', (ev) => {
+                const types = Array.from(ev.dataTransfer.types || []);
+                const isInternal = types.includes('application/x-internal-file');
+                dropZone.classList.toggle('highlight-internal', isInternal);
+                dropZone.classList.toggle('highlight', !isInternal);
+                ev.dataTransfer.dropEffect = 'copy';
+            });
+
+            dropZone.addEventListener('dragleave', (ev) => {
+                dropZone.classList.remove('highlight', 'highlight-internal');
+            });
+
+            dropZone.addEventListener('drop', async (ev) => {
+                dropZone.classList.remove('highlight', 'highlight-internal');
+                // Internal drop first
+                const internalPayload = ev.dataTransfer.getData('application/x-internal-file');
+                if (internalPayload) {
+                    try {
+                        const info = JSON.parse(internalPayload);
+                        const {
+                            fileUrl,
+                            fileName
+                        } = info;
+
+                        // Use cached blob if present, else fetch now
+                        let cached = blobCache.get(fileUrl);
+                        if (!cached) {
+                            cached = await fetchAndCacheBlob(fileUrl, fileName);
+                        }
+
+                        if (cached && cached.blob) {
+                            const fileObj = new File([cached.blob], fileName, {
+                                type: cached.mimeType || 'application/octet-stream',
+                                lastModified: Date.now()
+                            });
+                            enqueueFilesForUpload([fileObj]);
+                            return;
+                        } else {
+                            showUploadStatus(`Failed to fetch internal file "${fileName}"`, 'error');
+                            return;
+                        }
+                    } catch (err) {
+                        console.error('Internal drop parse error', err);
+                    }
+                }
+
+                // If user dropped files from desktop
+                const droppedFiles = ev.dataTransfer.files;
+                if (droppedFiles && droppedFiles.length > 0) {
+                    enqueueFilesForUpload(Array.from(droppedFiles));
+                    return;
+                }
+
+                // Fallback: try to use text/uri-list or text/plain
+                const uri = ev.dataTransfer.getData('text/uri-list') || ev.dataTransfer.getData('text/plain');
+                if (uri && uri.startsWith('http')) {
+                    try {
+                        const resp = await fetch(uri);
+                        if (resp.ok) {
+                            const blob = await resp.blob();
+                            const inferredName = (uri.split('/').pop().split('?')[0]) || 'download';
+                            const fileFromUri = new File([blob], inferredName, {
+                                type: blob.type || 'application/octet-stream'
+                            });
+                            enqueueFilesForUpload([fileFromUri]);
+                            return;
+                        }
+                    } catch (err) {
+                        console.warn('Could not fetch URI dropped', err);
+                    }
+                }
+
+                showUploadStatus('Drop not recognized', 'error');
+            });
+        }
+
+        /* ============================
+           Upload queue helpers
+           ============================ */
+        function enqueueFilesForUpload(filesArray) {
+            const validFiles = [];
+            const tooLarge = [];
+
+            for (const f of filesArray) {
+                if (f.size > MAX_UPLOAD_SIZE_BYTES) {
+                    tooLarge.push(`${f.name} (${humanFileSize(f.size)})`);
+                } else {
+                    validFiles.push(f);
+                }
+            }
+
+            if (tooLarge.length > 0 && validFiles.length === 0) {
+                showUploadStatus('Files too large: ' + tooLarge.join(', '), 'error');
+                return;
+            }
+
+            if (tooLarge.length > 0) {
+                showUploadStatus('Some files too large: ' + tooLarge.join(', '), 'error');
+            }
+
+            uploadQueue = uploadQueue.concat(validFiles);
+            const totalSize = uploadQueue.reduce((s, f) => s + f.size, 0);
+            showUploadStatus(`Ready to upload: ${uploadQueue.length} files (${humanFileSize(totalSize)})`, 'success');
+            btnUploadNow.disabled = uploadQueue.length === 0;
+        }
+
+        /* ============================
+           Perform upload to server
+           ============================ */
+        function performUpload() {
+            if (uploadQueue.length === 0) return;
+            showUploadStatus('Uploading...', 'info');
+            btnUploadNow.disabled = true;
+
+            const fd = new FormData();
+            uploadQueue.forEach(f => fd.append('uploadedFiles[]', f));
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', window.location.href, true);
+
+            xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable) {
+                    const pct = (ev.loaded / ev.total) * 100;
+                    showUploadStatus(`Uploading... ${pct.toFixed(1)}%`, 'info');
+                }
+            };
+
+            xhr.onload = function() {
+                btnUploadNow.disabled = false;
+                try {
+                    const resp = JSON.parse(xhr.responseText);
+                    if (xhr.status === 200 && resp.success) {
+                        showUploadStatus('Upload successful!', 'success');
+                        // Add new files to UI marked as NEW
+                        if (Array.isArray(resp.files) && resp.files.length > 0) {
+                            renderFileList(resp.files, true);
+                        }
+                        uploadQueue = [];
+                        btnUploadNow.disabled = true;
+                        uploadSection.style.display = 'none';
+                    } else {
+                        showUploadStatus('Upload failed: ' + (resp.error || 'Unknown error'), 'error');
+                    }
+                } catch (err) {
+                    console.warn('Upload response parse error', err);
+                    showUploadStatus('Upload finished — refresh to see new files', 'success');
+                    setTimeout(() => window.location.reload(), 1000);
+                }
+            };
+
+            xhr.onerror = function() {
+                btnUploadNow.disabled = false;
+                showUploadStatus('Network error during upload', 'error');
+            };
+
+            xhr.send(fd);
+        }
+
+        /* ============================
+           Small helpers for UI wiring
+           ============================ */
+        btnToggleUpload.addEventListener('click', () => {
+            const shown = uploadSection.style.display !== 'none';
+            uploadSection.style.display = shown ? 'none' : 'block';
+            if (!shown) {
+                // Reset queue when opening
+                uploadQueue = [];
+                showUploadStatus('No files selected', 'info');
+                btnUploadNow.disabled = true;
+            }
+        });
+
+        triggerFileBrowse.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (ev) => {
+            const files = Array.from(ev.target.files || []);
+            enqueueFilesForUpload(files);
+        });
+
+        // Prevent page default drag-and-drop behaviour (for file drops outside drop zone)
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
+            window.addEventListener(evt, (e) => {
+                // Only prevent when drop not inside dropZone
+                if (!dropZone.contains(e.target)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, false);
+        });
+
+        // Wire upload button
+        btnUploadNow.addEventListener('click', performUpload);
+
+        // Initialize file list & drop zone
+        if (Array.isArray(INITIAL_FILES) && INITIAL_FILES.length > 0) {
+            renderFileList(INITIAL_FILES, false);
+        }
+
+        initializeDropZone();
     </script>
 </body>
 
